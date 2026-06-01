@@ -19,9 +19,14 @@ jobs:
       with:
         persist-credentials: false
     - name: Build
-      run: xcodebuild -project EstEIDTokenApp.xcodeproj -target package CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO DSTROOT="$PWD/tmp" CURRENT_PROJECT_VERSION=${{ github.run_number }} install
-    - name: Archive artifacts
+      run: xcodebuild -project EstEIDTokenApp.xcodeproj -target package CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} install
+    - name: Archive pkg artifact
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: pkg
         path: ./*.pkg
+    - name: Archive SBOM artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sbom
+        path: ./*.spdx.json
