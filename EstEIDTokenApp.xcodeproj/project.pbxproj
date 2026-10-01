@@ -58,8 +58,8 @@
 		2F3883981CF46C6E00F114A7 /* EstEIDTokenApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EstEIDTokenApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2F3883B01CF46C9D00F114A7 /* EstEIDToken.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = EstEIDToken.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		4E23C1492DCDDEF900FA4F3F /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
-		4EC3D9932D50DCCB00B261F1 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		4E7A10022F02B3D1008493DC /* EstEIDTokenTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EstEIDTokenTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4EC3D9932D50DCCB00B261F1 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -69,14 +69,6 @@
 				Info.plist,
 			);
 			target = 2F3883AF1CF46C9D00F114A7 /* EstEIDToken */;
-		};
-		4E7A10052F02B3D1008493DC /* Exceptions for "EstEIDToken" folder in "EstEIDTokenTests" target */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				Info.plist,
-				Localizable.xcstrings,
-			);
-			target = 4E7A10012F02B3D1008493DC /* EstEIDTokenTests */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -90,7 +82,6 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				4E36441830E289C5002BBD26 /* Exceptions for "EstEIDToken" folder in "EstEIDToken" target */,
-				4E7A10052F02B3D1008493DC /* Exceptions for "EstEIDToken" folder in "EstEIDTokenTests" target */,
 			);
 			path = EstEIDToken;
 			sourceTree = "<group>";
