@@ -35,7 +35,18 @@
 
  6. Debug
 
-        Open Console.app and filter EstEID logs (messages are <private> unless private data logging is enabled)
+        Open Console.app and filter subsystem ee.ria.EstEIDToken, or
+        log stream --predicate 'subsystem == "ee.ria.EstEIDToken"' --level debug
+        Digests, signatures and card responses are shown as <private>. To reveal them, sign
+        EstEIDToken-debug-logging.mobileconfig (an unsigned profile is shown as unverified):
+        security find-identity -v -p codesigning
+        security cms -S -N "Apple Development: Your Name (ID)" \
+          -i EstEIDToken-debug-logging.mobileconfig \
+          -o /tmp/EstEIDToken-debug-logging-signed.mobileconfig
+        Open the signed file, install it in System Settings -> General -> Device Management
+        and reproduce the problem. The profile also stores debug messages:
+        log show --predicate 'subsystem == "ee.ria.EstEIDToken"' --info --debug --last 1h
+        Remove the profile when done.
         Load extension
         pluginkit -a EstEIDTokenApp.app/Contents/PlugIns/EstEIDToken.appex
         Unload extension

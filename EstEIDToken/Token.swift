@@ -4,8 +4,15 @@
 import CryptoTokenKit
 import UserNotifications
 import AppKit
+import os
 
 typealias TLV = TKBERTLVRecord
+
+let logger = Logger(subsystem: "ee.ria.EstEIDToken", category: "token")
+
+extension Data {
+    var hex: String { map { String(format: "%02X", $0) }.joined() }
+}
 
 extension TLV {
     convenience init(tag: UInt64, bytes: [UInt8]) {
@@ -31,10 +38,11 @@ extension TKSmartCard {
         switch try? send(ins: ins, p1: p1, p2: p2, data: data, le: le) {
         case (0x9000, let data)?: return data
         case (let sw, let result)?:
-            NSLog("EstEIDToken sendCheck failed: \(result as NSData) sw: \(String(format: "%04X", sw))")
+            logger.error("sendCheck INS \(String(format: "%02X", ins), privacy: .public) failed SW \(String(format: "%04X", sw), privacy: .public)")
+            logger.debug("sendCheck response \(result.hex, privacy: .private)")
             throw TKError(.objectNotFound)
         default:
-            NSLog("EstEIDToken sendCheck failed: \((data ?? Data()) as NSData)")
+            logger.error("sendCheck INS \(String(format: "%02X", ins), privacy: .public) transmit failed")
             throw TKError(.objectNotFound)
         }
     }
@@ -61,7 +69,7 @@ extension TKSmartCard {
     func readFile(file: UInt16, le: Int = 0) throws -> Data {
         guard let fci = TLV(from: try selectFile(p1: 0x02, p2: 0x04, file: file, le: 0)),
               let records = TLV.sequenceOfRecords(from: fci.value) else {
-            NSLog("EstEIDToken readBinary failed to parse FCI record")
+            logger.error("readFile failed to parse FCI record")
             throw TKError(.corruptedData)
         }
 
@@ -72,7 +80,7 @@ extension TKSmartCard {
 
         // READ BINARY offset is 15 bits, P1 bit 8 selects a short EF identifier
         if size == 0 || size > 0x7FFF {
-            NSLog("EstEIDToken readBinary failed to missing or invalid size \(size) in FCI record")
+            logger.error("readFile missing or invalid size \(size, privacy: .public) in FCI record")
             throw TKError(.corruptedData)
         }
 
@@ -85,18 +93,18 @@ extension TKSmartCard {
                 let remaining = size - data.count
                 let chunk = try sendCheck(ins: 0xB0, p1: UInt8(data.count >> 8), p2: UInt8(truncatingIfNeeded: data.count), le: min(le, remaining))
                 guard !chunk.isEmpty, chunk.count <= remaining else {
-                    NSLog("EstEIDToken readBinary invalid response length \(chunk.count) remaining \(remaining)")
+                    logger.error("readFile invalid response length \(chunk.count, privacy: .public) remaining \(remaining, privacy: .public)")
                     throw TKError(.corruptedData)
                 }
                 data.append(chunk)
             }
             guard data.count == size else {
-                NSLog("EstEIDToken readBinary exceeded chunk limit at pos \(data.count)")
+                logger.error("readFile exceeded chunk limit at position \(data.count, privacy: .public)")
                 throw TKError(.corruptedData)
             }
             return data
         } catch {
-            NSLog("EstEIDToken readBinary failed to read binary at pos \(data.count)")
+            logger.error("readFile failed at position \(data.count, privacy: .public)")
             throw error
         }
     }
@@ -110,7 +118,7 @@ private func documentNumber(from data: Data) throws -> String {
     guard data.count == 9,
           let documentNumber = String(bytes: data, encoding: .ascii),
           documentNumber.range(of: #"^[A-Z][A-Z0-9][0-9]{7}$"#, options: .regularExpression) != nil else {
-        NSLog("EstEIDToken invalid document number, length \(data.count)")
+        logger.error("Invalid document number, length \(data.count, privacy: .public)")
         throw TKError(.corruptedData)
     }
     return documentNumber
@@ -118,36 +126,36 @@ private func documentNumber(from data: Data) throws -> String {
 
 class Token<T : TokenSession> : TKSmartCardToken, TKTokenDelegate {
     func createSession(_ token: TKToken) throws -> TKTokenSession {
-        NSLog("Token createSessionWithError \(aid! as NSData)")
+        logger.info("Token createSession")
         return T(token: self)
     }
 
     func token(_ token: TKToken, terminateSession session: TKTokenSession) {
-        NSLog("Token terminateSession")
+        logger.info("Token terminateSession")
     }
 
     init(smartCard: TKSmartCard, aid AID: Data?, instanceID: String, tokenDriver: TKSmartCardTokenDriver, certificateID: UInt16, keyID: UInt8) throws {
-        NSLog("Token initWithSmartCard cert \(String(format: "%04X", certificateID)) key \(String(format: "%02X", keyID))")
+        logger.info("Token init certificate \(String(format: "%04X", certificateID), privacy: .public) key \(String(format: "%02X", keyID), privacy: .public)")
         super.init(smartCard: smartCard, aid: AID, instanceID: instanceID, tokenDriver: tokenDriver)
 
         let certificateData: Data
         do {
             certificateData = try smartCard.readFile(file: certificateID, le: 0xC0)
         } catch {
-            NSLog("Token initWithSmartCard failed to read certificate")
+            logger.error("Token init failed to read certificate")
             throw TKError(.corruptedData)
         }
         guard let certificate = SecCertificateCreateWithData(kCFAllocatorDefault, certificateData as CFData) else {
-            NSLog("Token initWithSmartCard failed to parse certificate")
+            logger.error("Token init failed to parse certificate")
             throw TKError(.corruptedData)
         }
         guard let certificateItem = TKTokenKeychainCertificate(certificate: certificate, objectID: certificateID) else {
-            NSLog("Token initWithSmartCard failed to create certificate item")
+            logger.error("Token init failed to create certificate item")
             throw TKError(.corruptedData)
         }
         certificateItem.setName("Certificate For Card Authentication")
         guard let keyItem = TKTokenKeychainKey(certificate: certificate, objectID: keyID) else {
-            NSLog("Token initWithSmartCard failed to create key item")
+            logger.error("Token init failed to create key item")
             throw TKError(.corruptedData)
         }
         keyItem.setName("Key For Card Authentication")
@@ -163,18 +171,17 @@ class Token<T : TokenSession> : TKSmartCardToken, TKTokenDelegate {
 
 class IdemiaToken : Token<IdemiaTokenSession> {
     init(smartCard: TKSmartCard, aid AID: Data?, tokenDriver: TKSmartCardTokenDriver) throws {
-        NSLog("IdemiaToken initWithSmartCard AID \(AID! as NSData)")
         do {
             let data = try smartCard.readFile(file: 0xD003)
             guard let tlv = TLV(from: data), tlv.tag == 0x04 else {
                 throw TKError(.corruptedData)
             }
             let instanceID = try documentNumber(from: tlv.value)
-            NSLog("IdemiaToken initWithSmartCard \(instanceID)")
+            logger.info("IdemiaToken document number \(instanceID, privacy: .public)")
             _ = try smartCard.selectFile(p1: 0x01, file: 0xADF1)
             try super.init(smartCard: smartCard, aid: AID, instanceID: instanceID, tokenDriver: tokenDriver, certificateID: 0x3401, keyID: 0x81)
         } catch {
-            NSLog("IdemiaToken initWithSmartCard failed to read card")
+            logger.error("IdemiaToken failed to read card")
             throw error
         }
     }
@@ -182,16 +189,15 @@ class IdemiaToken : Token<IdemiaTokenSession> {
 
 class ThalesToken : Token<ThalesTokenSession> {
     init(smartCard: TKSmartCard, aid AID: Data?, tokenDriver: TKSmartCardTokenDriver) throws {
-        NSLog("ThalesToken initWithSmartCard AID \(AID! as NSData)")
         do {
             _ = try smartCard.selectFile(p1: 0x08, file: 0xDFDD)
             let data = try smartCard.readFile(file: 0x5007)
             let instanceID = try documentNumber(from: data)
-            NSLog("ThalesToken initWithSmartCard \(instanceID)")
+            logger.info("ThalesToken document number \(instanceID, privacy: .public)")
             _ = try smartCard.selectFile(p1: 0x08, file: 0xADF1)
             try super.init(smartCard: smartCard, aid: AID, instanceID: instanceID, tokenDriver: tokenDriver, certificateID: 0x3411, keyID: 0x01)
         } catch {
-            NSLog("ThalesToken initWithSmartCard failed to read card")
+            logger.error("ThalesToken failed to read card")
             throw error
         }
     }
@@ -205,28 +211,29 @@ class EstEIDTokenDriver : TKSmartCardTokenDriver, TKSmartCardTokenDriverDelegate
         let info = Bundle(for: EstEIDTokenDriver.self).infoDictionary
         let ver = info?["CFBundleShortVersionString"] ?? 0
         let build = info?["CFBundleVersion"] ?? 0
-        NSLog("EstEIDTokenDriver createTokenForSmartCard AID \(AID! as NSData) version \(ver).\(build)")
+        logger.info("createToken AID \(AID?.hex ?? "none", privacy: .public) version \(String(describing: ver), privacy: .public).\(String(describing: build), privacy: .public)")
         EstEIDTokenDriver.showNotification(nil)
-        if AID != nil && AID!.elementsEqual([0xA0, 0x00, 0x00, 0x00, 0x63, 0x50, 0x4B, 0x43, 0x53, 0x2D, 0x31, 0x35]) {
+        if AID?.elementsEqual([0xA0, 0x00, 0x00, 0x00, 0x63, 0x50, 0x4B, 0x43, 0x53, 0x2D, 0x31, 0x35]) == true {
             return try ThalesToken(smartCard: smartCard, aid: AID, tokenDriver: self)
         }
         return try IdemiaToken(smartCard: smartCard, aid: AID, tokenDriver: self)
     }
 
     static func showNotification(_ title: String?, subtitle: String = .init()) {
-        NSLog("EstEIDTokenDriver showNotification")
         let center = UNUserNotificationCenter.current()
 
         center.getNotificationSettings { settings in
-            NSLog("EstEIDTokenDriver showNotification status \(settings.authorizationStatus)")
+            logger.debug("Notification authorization status \(settings.authorizationStatus.rawValue, privacy: .public)")
             if settings.authorizationStatus == .authorized { return }
             var path = Bundle(for: EstEIDTokenDriver.self).bundleURL
             path.deleteLastPathComponent()
             path.deleteLastPathComponent()
             path.deleteLastPathComponent()
-            NSLog("EstEIDTokenDriver showNotification path: \(path)")
+            logger.info("Opening host application to request notification permission")
             NSWorkspace.shared.openApplication(at: path, configuration: NSWorkspace.OpenConfiguration()) { app, error in
-                NSLog("EstEIDTokenDriver showNotification openApplicationAtURL: \(error?.localizedDescription ?? "")")
+                if let error {
+                    logger.error("Opening host application failed: \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
 
@@ -240,7 +247,9 @@ class EstEIDTokenDriver : TKSmartCardTokenDriver, TKSmartCardTokenDriverDelegate
         ui.interruptionLevel = .timeSensitive
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: ui, trigger: nil)
         center.add(request) { error in
-            NSLog("EstEIDTokenNotify: addNotificationRequest \(error?.localizedDescription ?? "")")
+            if let error {
+                logger.error("Adding notification failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 }
