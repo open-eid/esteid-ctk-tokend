@@ -59,6 +59,7 @@
 		2F3883B01CF46C9D00F114A7 /* EstEIDToken.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = EstEIDToken.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		4E23C1492DCDDEF900FA4F3F /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
 		4EC3D9932D50DCCB00B261F1 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		4E7A10022F02B3D1008493DC /* EstEIDTokenTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EstEIDTokenTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -68,6 +69,14 @@
 				Info.plist,
 			);
 			target = 2F3883AF1CF46C9D00F114A7 /* EstEIDToken */;
+		};
+		4E7A10052F02B3D1008493DC /* Exceptions for "EstEIDToken" folder in "EstEIDTokenTests" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+				Localizable.xcstrings,
+			);
+			target = 4E7A10012F02B3D1008493DC /* EstEIDTokenTests */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -81,8 +90,14 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				4E36441830E289C5002BBD26 /* Exceptions for "EstEIDToken" folder in "EstEIDToken" target */,
+				4E7A10052F02B3D1008493DC /* Exceptions for "EstEIDToken" folder in "EstEIDTokenTests" target */,
 			);
 			path = EstEIDToken;
+			sourceTree = "<group>";
+		};
+		4E7A10032F02B3D1008493DC /* EstEIDTokenTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = EstEIDTokenTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -96,6 +111,7 @@
 				2F3883991CF46C6E00F114A7 /* Products */,
 				4E36440A30E289A6002BBD26 /* EstEIDTokenApp */,
 				4E36441330E289C4002BBD26 /* EstEIDToken */,
+				4E7A10032F02B3D1008493DC /* EstEIDTokenTests */,
 			);
 			sourceTree = "<group>";
 		};
@@ -104,6 +120,7 @@
 			children = (
 				2F3883981CF46C6E00F114A7 /* EstEIDTokenApp.app */,
 				2F3883B01CF46C9D00F114A7 /* EstEIDToken.appex */,
+				4E7A10022F02B3D1008493DC /* EstEIDTokenTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -149,6 +166,23 @@
 			productReference = 2F3883B01CF46C9D00F114A7 /* EstEIDToken.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		4E7A10012F02B3D1008493DC /* EstEIDTokenTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4E7A10062F02B3D1008493DC /* Build configuration list for PBXNativeTarget "EstEIDTokenTests" */;
+			buildPhases = (
+				4E7A10042F02B3D1008493DC /* Sources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				4E36441330E289C4002BBD26 /* EstEIDToken */,
+				4E7A10032F02B3D1008493DC /* EstEIDTokenTests */,
+			);
+			name = EstEIDTokenTests;
+			productName = EstEIDTokenTests;
+			productReference = 4E7A10022F02B3D1008493DC /* EstEIDTokenTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -190,6 +224,7 @@
 				2F3883971CF46C6E00F114A7 /* EstEIDTokenApp */,
 				2F3883AF1CF46C9D00F114A7 /* EstEIDToken */,
 				4E5814F920225F53008493DC /* package */,
+				4E7A10012F02B3D1008493DC /* EstEIDTokenTests */,
 			);
 		};
 /* End PBXProject section */
@@ -232,6 +267,11 @@
 			);
 		};
 		2F3883AC1CF46C9D00F114A7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		4E7A10042F02B3D1008493DC /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			files = (
 			);
@@ -469,6 +509,26 @@
 			};
 			name = Release;
 		};
+		4E7A10072F02B3D1008493DC /* Debug configuration for PBXNativeTarget "EstEIDTokenTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = ee.ria.EstEIDTokenTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		4E7A10082F02B3D1008493DC /* Release configuration for PBXNativeTarget "EstEIDTokenTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = ee.ria.EstEIDTokenTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -501,6 +561,14 @@
 			buildConfigurations = (
 				4E5814FB20225F53008493DC /* Debug configuration for PBXAggregateTarget "package" */,
 				4E5814FC20225F53008493DC /* Release configuration for PBXAggregateTarget "package" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		4E7A10062F02B3D1008493DC /* Build configuration list for PBXNativeTarget "EstEIDTokenTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4E7A10072F02B3D1008493DC /* Debug configuration for PBXNativeTarget "EstEIDTokenTests" */,
+				4E7A10082F02B3D1008493DC /* Release configuration for PBXNativeTarget "EstEIDTokenTests" */,
 			);
 			defaultConfigurationName = Release;
 		};
