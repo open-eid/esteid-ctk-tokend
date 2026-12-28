@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: Estonian Information System Authority -->
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.system.logging</string>
+			<key>PayloadIdentifier</key>
+			<string>ee.ria.EstEIDToken.debug-logging.logging</string>
+			<key>PayloadUUID</key>
+			<string>5E94C9DB-48DE-410D-97C4-52B7413720A6</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>Subsystems</key>
+			<dict>
+				<key>ee.ria.EstEIDToken</key>
+				<dict>
+					<key>DEFAULT-OPTIONS</key>
+					<dict>
+						<key>Enable-Private-Data</key>
+						<true/>
+						<key>Level</key>
+						<dict>
+							<key>Enable</key>
+							<string>Debug</string>
+							<key>Persist</key>
+							<string>Debug</string>
+						</dict>
+					</dict>
+				</dict>
+			</dict>
+		</dict>
+	</array>
+	<key>PayloadDisplayName</key>
+	<string>EstEIDToken Debug Logging</string>
+	<key>PayloadDescription</key>
+	<string>Stores EstEIDToken debug messages in the system log and shows their private data (digests, signatures and card responses). Install for debugging only; remove when done.</string>
+	<key>PayloadIdentifier</key>
+	<string>ee.ria.EstEIDToken.debug-logging</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>D84A0F40-5888-423A-BE47-1BD84081E92A</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

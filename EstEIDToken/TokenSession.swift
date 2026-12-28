@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: Estonian Information System Authority
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
+import CryptoKit
 import CryptoTokenKit
 
 class AuthOperation: TKTokenSmartCardPINAuthOperation {
     private let session: TokenSession
 
     init(smartCard: TKSmartCard, tokenSession: TokenSession) {
-        NSLog("AuthOperation init")
+        logger.debug("AuthOperation init")
         session = tokenSession
         super.init()
         self.smartCard = smartCard
@@ -23,50 +24,63 @@ class AuthOperation: TKTokenSmartCardPINAuthOperation {
     }
 
     deinit {
-        NSLog("AuthOperation deinit")
+        logger.debug("AuthOperation deinit")
     }
 
-    private func isAllDigits(_ data: String) -> Bool {
-        let nonNumbers = CharacterSet.decimalDigits.inverted
-        return data.rangeOfCharacter(from: nonNumbers) == nil && !data.isEmpty
+    // Best effort: the framework-owned PIN String and APDU buffers cannot be wiped
+    private static func wipe(_ buffer: UnsafeMutableRawBufferPointer) {
+        guard let baseAddress = buffer.baseAddress else { return }
+        _ = memset_s(baseAddress, buffer.count, 0, buffer.count)
     }
 
     override func finish() throws {
-        NSLog("AuthOperation finish")
+        logger.info("AuthOperation finish")
 
+        let pin = self.pin
+        self.pin = nil
         guard let pin, let smartCard else {
-            NSLog("AuthOperation finish invalid condition")
+            logger.info("AuthOperation finish without PIN or card")
+            session.closeSession()
             throw TKError(.canceledByUser)
         }
 
-        if pin.count < pinFormat.minPINLength ||
-           pin.count > pinFormat.maxPINLength ||
-           !isAllDigits(pin) {
-            NSLog("AuthOperation finish invalid PIN length: \(pin.count) min: \(pinFormat.minPINLength) max: \(pinFormat.maxPINLength)")
+        var pinBytes = Array(pin.utf8)
+        defer { pinBytes.withUnsafeMutableBytes(Self.wipe) }
+        guard pinBytes.count >= pinFormat.minPINLength,
+              pinBytes.count <= min(pinFormat.maxPINLength, pinFormat.pinBlockByteLength),
+              pinBytes.allSatisfy({ (0x30...0x39).contains($0) }) else {
+            logger.info("AuthOperation finish invalid PIN format")
             let msg = String(localized: "Invalid PIN entered")
             EstEIDTokenDriver.showNotification(msg)
             throw NSError(domain: TKErrorDomain, code: TKError.Code.authenticationFailed.rawValue, userInfo: [NSLocalizedDescriptionKey: msg])
         }
 
         var pinData = Data(repeating: session.fillChar, count: pinFormat.pinBlockByteLength)
-        pinData.replaceSubrange(0..<pin.count, with: pin.utf8)
+        defer { pinData.withUnsafeMutableBytes(Self.wipe) }
+        pinData.replaceSubrange(0..<pinBytes.count, with: pinBytes)
+        // Hold the card only from VERIFY to the end of the auth window: a cancelled dialog never calls finish()
+        guard session.beginSession(smartCard) else {
+            throw TKError(.communicationError)
+        }
         switch try? smartCard.send(ins: 0x20, p1: 0x00, p2: session.pinId, data: pinData) {
         case (0x9000, _)?:
-            NSLog("AuthOperation finish success")
+            logger.info("AuthOperation VERIFY success")
+            session.authenticated(smartCard)
             return
         case (0x6983, _)?, (0x63C0, _)?:
-            NSLog("AuthOperation finish Failed to verify PIN blocked")
+            logger.info("AuthOperation VERIFY failed, PIN blocked")
             EstEIDTokenDriver.showNotification(String(format: String(localized: "VERIFY_TRY_LEFT"), 0))
         case (let sw, _)? where (sw & 0xfff0) == 0x63C0:
             let triesLeft = Int(sw & 0x000f)
-            NSLog("AuthOperation finish Failed to verify PIN sw: 0x\(String(format: "%04x", sw)) retries: \(triesLeft)")
+            logger.info("AuthOperation VERIFY failed SW \(String(format: "%04X", sw), privacy: .public)")
             let msg = String(format: String(localized: "VERIFY_TRY_LEFT"), triesLeft)
-            // Do not close session, It will retry
+            // Release the card while the dialog asks again; the retry calls finish() again, a cancel does not
+            session.closeSession()
             throw NSError(domain: TKErrorDomain, code: TKError.Code.authenticationFailed.rawValue, userInfo: [NSLocalizedDescriptionKey: msg])
         case (let sw, _)?:
-            NSLog("AuthOperation finish Failed to verify PIN sw: 0x\(String(format: "%04x", sw))")
+            logger.error("AuthOperation VERIFY failed SW \(String(format: "%04X", sw), privacy: .public)")
         default:
-            NSLog("AuthOperation finish failed")
+            logger.error("AuthOperation VERIFY transmit failed")
         }
         session.closeSession()
         throw TKError(.canceledByUser)
@@ -77,38 +91,121 @@ class TokenSession: TKSmartCardTokenSession, TKTokenSessionDelegate {
     var pinId: UInt8 = 0x01
     var fillChar: UInt8 = 0xFF
 
+    // PIN stays verified for this session while signatures keep arriving (e.g. Safari signs twice per TLS login),
+    // then it is devalidated before the card is released, so the verified state never reaches another card user
+    private static let authWindow: TimeInterval = 2
+    private static let maxAuthWindow: TimeInterval = 30
+
+    private enum CardState {
+        case idle
+        case held(TKSmartCard)
+        case verified(TKSmartCard, deadline: Date)
+    }
+
     private var hasFailedAttempt = false
-    private var isSessionActive = false
+    private var cardState = CardState.idle
+    private var releaseGeneration = 0
+    private let lock = NSLock()
 
     required override init(token: TKToken) {
-        NSLog("TokenSession init")
+        logger.debug("TokenSession init")
         super.init(token: token)
     }
 
     deinit {
-        NSLog("TokenSession deinit")
+        logger.debug("TokenSession deinit")
+        // Fail-safe, the auth window timer normally keeps the session alive until release()
+        switch cardState {
+        case .idle:
+            break
+        case let .held(card), let .verified(card, _):
+            card.endSession()
+        }
+    }
+
+    func authenticated(_ card: TKSmartCard) {
+        lock.withLock {
+            logger.info("TokenSession authenticated")
+            cardState = .verified(card, deadline: Date(timeIntervalSinceNow: Self.maxAuthWindow))
+            scheduleRelease()
+        }
+    }
+
+    func beginSession(_ card: TKSmartCard) -> Bool {
+        if lock.withLock({
+            if case .idle = cardState { return false }
+            return true
+        }) {
+            return true
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        var began = false
+        card.beginSession { result, error in
+            logger.info("TokenSession beginSession \(result, privacy: .public) \(error?.localizedDescription ?? "", privacy: .public)")
+            began = result
+            semaphore.signal()
+        }
+        semaphore.wait()
+        if began {
+            lock.withLock { cardState = .held(card) }
+        }
+        return began
     }
 
     func closeSession() {
-        NSLog("TokenSession closeSession isSessionActive \(isSessionActive)")
-        if isSessionActive {
-            smartCard.endSession()
+        lock.withLock { release() }
+    }
+
+    // Caller holds lock
+    private func scheduleRelease() {
+        guard case let .verified(_, deadline) = cardState else { return }
+        releaseGeneration += 1
+        let generation = releaseGeneration
+        let delay = min(Self.authWindow, deadline.timeIntervalSinceNow)
+        DispatchQueue.global().asyncAfter(deadline: .now() + max(delay, 0)) { [self] in
+            lock.withLock {
+                guard generation == releaseGeneration else { return }
+                logger.info("TokenSession auth window expired")
+                release()
+            }
         }
-        isSessionActive = false
+    }
+
+    // Caller holds lock
+    private func release() {
+        logger.info("TokenSession release")
+        releaseGeneration += 1
+        let card: TKSmartCard
+        switch cardState {
+        case .idle:
+            return
+        case let .held(heldCard), let .verified(heldCard, _):
+            card = heldCard
+        }
+        // Devalidate PIN after any authentication attempt (VERIFY response may have been lost).
+        // isSensitive is a last resort only: once set during a token request it keeps resetting the card on hand-off
+        // even after being cleared, which breaks other applications' card sessions (IB-8374)
+        let devalidated = (try? card.send(ins: 0x20, p1: 0xFF, p2: pinId))?.sw == 0x9000
+        if !devalidated, case .verified = cardState {
+            logger.error("TokenSession release failed to devalidate PIN, marking card sensitive")
+            card.isSensitive = true
+        }
+        card.endSession()
+        cardState = .idle
     }
 
     func triesLeft() throws -> UInt8 {
-        NSLog("TokenSession triesLeft not implemented")
+        logger.error("TokenSession triesLeft not implemented")
         throw TKError(.notImplemented)
     }
 
     func signData(keyId: UInt8, sign dataToSign: Data) throws -> (UInt16, Data) {
-        NSLog("TokenSession signData not implemented")
+        logger.error("TokenSession signData not implemented")
         throw TKError(.notImplemented)
     }
 
     func tokenSession(_ session: TKTokenSession, beginAuthFor operation: TKTokenOperation, constraint: Any) throws -> TKTokenAuthOperation {
-        NSLog("TokenSession beginAuthFor \(operation) constraint \(constraint)")
+        logger.info("TokenSession beginAuthFor operation \(operation.rawValue, privacy: .public) constraint \(String(describing: constraint), privacy: .public)")
 
         guard EstEIDTokenDriver.ConstraintPIN.isEqual(constraint) else {
             throw NSError(domain: TKErrorDomain, code: TKError.Code.badParameter.rawValue, userInfo: [NSLocalizedDescriptionKey: "Unexpected constraint"])
@@ -116,24 +213,15 @@ class TokenSession: TKSmartCardTokenSession, TKTokenSessionDelegate {
 
         let triesLeft = try triesLeft()
         if triesLeft == 0 {
-            NSLog("TokenSession beginAuthFor locked")
+            logger.info("TokenSession beginAuthFor PIN blocked")
             EstEIDTokenDriver.showNotification(String(format: String(localized: "VERIFY_TRY_LEFT"), triesLeft))
             throw TKError(.canceledByUser)
         }
 
-        let semaphore = DispatchSemaphore(value: 0)
-        if !isSessionActive {
-            smartCard.beginSession() { result, error in
-                NSLog("TokenSession beginAuthFor beginSession \(result) \(String(describing: error))")
-                self.isSessionActive = result
-                semaphore.signal()
-            }
-            semaphore.wait()
-        }
-
         let tokenAuth = AuthOperation(smartCard: smartCard, tokenSession: self)
+        // OMNIKEY readers wrongly report PIN pad support (hardware issue, reappeared with Apple's own CCID driver)
         if smartCard.slot.name.contains("HID Global OMNIKEY") {
-            NSLog("TokenSession beginAuthFor '\(smartCard.slot.name)' is not a PinPad reader")
+            logger.info("TokenSession beginAuthFor reader \(self.smartCard.slot.name, privacy: .public) treated as regular reader")
             return tokenAuth
         }
 
@@ -141,57 +229,93 @@ class TokenSession: TKSmartCardTokenSession, TKTokenSessionDelegate {
             tokenAuth.pinFormat,
             apdu: tokenAuth.apduTemplate ?? Data(),
             pinByteOffset: tokenAuth.pinByteOffset) else {
-            NSLog("TokenSession beginAuthFor '\(smartCard.slot.name)' is regular reader")
+            logger.info("TokenSession beginAuthFor reader \(self.smartCard.slot.name, privacy: .public) is regular reader")
             return tokenAuth
         }
+        return try authenticateWithPINPad(pinpad, triesLeft: triesLeft)
+    }
 
+    private func authenticateWithPINPad(_ pinpad: TKSmartCardUserInteractionForSecurePINVerification, triesLeft: UInt8) throws -> TKTokenAuthOperation {
+        // Keypad entry holds the card and cannot be cancelled from software, only these timeouts end it.
+        // ifd-ccid ignores interactionTimeout (reader default applies)
+        pinpad.initialTimeout = 30
+        pinpad.interactionTimeout = 15
         pinpad.pinMessageIndices = [0]
+        let card = smartCard
+        guard beginSession(card) else {
+            throw TKError(.communicationError)
+        }
         EstEIDTokenDriver.showNotification(
             String(localized: "Please enter PIN code on PinPAD"),
             subtitle: hasFailedAttempt ? String(format: String(localized: "VERIFY_TRY_LEFT"), triesLeft) : .init())
-
-        var result: Error?
-        pinpad.run { isRunning, error in
-            NSLog("TokenSession beginAuthFor PINPad completed \(isRunning) \(String(describing: error)) \(String(format: "%04X", pinpad.resultSW))")
-            if isRunning {
-                switch pinpad.resultSW {
-                case 0x9000:
-                    EstEIDTokenDriver.showNotification(nil)
-                case 0x6983, 0x63C0:
-                    self.hasFailedAttempt = false
-                    EstEIDTokenDriver.showNotification(String(format: String(localized: "VERIFY_TRY_LEFT"), 0))
-                    result = TKError(.canceledByUser)
-                case let sw where (sw & 0xfff0) == 0x63C0:
-                    let triesLeft = Int(sw & 0x000f)
-                    self.hasFailedAttempt = true
-                    EstEIDTokenDriver.showNotification(String(format: String(localized: "VERIFY_TRY_LEFT"), triesLeft))
-                    // Do not throw error here, sign will then re-trigger beginAuthFor
-                case 0x6400, 0x6401: // Timeout, Cancel
-                    result = TKError(.canceledByUser)
-                default:
-                    result = TKError(.canceledByUser)
-                }
-            } else {
-                result = TKError(.canceledByUser)
-            }
+        // The reply only records the outcome, so a late reply after a timeout cannot change the session state
+        var reply: (success: Bool, error: Error?)?
+        let semaphore = DispatchSemaphore(value: 0)
+        pinpad.run { success, error in
+            self.lock.withLock { reply = (success, error) }
             semaphore.signal()
         }
-        semaphore.wait()
-        if let result {
-            self.closeSession()
-            throw result
+        // Last resort if the reply never arrives, longer than ifd-ccid's own minimum 90 s read timeout
+        let completed = semaphore.wait(timeout: .now() + 100) == .success
+        EstEIDTokenDriver.showNotification(nil)
+        guard completed, let reply = lock.withLock({ reply }) else {
+            logger.error("TokenSession PIN pad did not complete in 100 s")
+            closeSession()
+            throw TKError(.canceledByUser)
         }
-        return TKTokenAuthOperation()
+        logger.info("TokenSession PIN pad completed \(reply.success, privacy: .public) SW \(String(format: "%04X", pinpad.resultSW), privacy: .public) \(reply.error?.localizedDescription ?? "", privacy: .public)")
+        guard reply.success else {
+            // Entry did not complete: Cancel, timeout, card or reader removal. Apple's CCID driver reports these
+            // without a status word and an uninformative error (nil on macOS 26, CryptoTokenKit -3 on macOS 27)
+            closeSession()
+            throw TKError(.canceledByUser)
+        }
+
+        switch pinpad.resultSW {
+        case 0x9000:
+            hasFailedAttempt = false
+            authenticated(card)
+            return TKTokenAuthOperation()
+        case 0x6983, 0x63C0:
+            hasFailedAttempt = false
+            EstEIDTokenDriver.showNotification(String(format: String(localized: "VERIFY_TRY_LEFT"), 0))
+            closeSession()
+            throw TKError(.canceledByUser)
+        case let sw where (sw & 0xfff0) == 0x63C0:
+            let triesLeft = Int(sw & 0x000f)
+            hasFailedAttempt = true
+            EstEIDTokenDriver.showNotification(String(format: String(localized: "VERIFY_TRY_LEFT"), triesLeft))
+            // Wrong PIN: release the card until sign re-triggers beginAuthFor
+            closeSession()
+            return TKTokenAuthOperation()
+        case 0x6400, 0x6401: // Timeout, Cancel
+            closeSession()
+            throw TKError(.canceledByUser)
+        default:
+            closeSession()
+            throw reply.error ?? TKError(.canceledByUser)
+        }
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored)
+    #endif
+    private func isRFC4754(_ algorithm: TKTokenKeyAlgorithm) -> Bool {
+        algorithm.isAlgorithm(.ecdsaSignatureRFC4754) ||
+        algorithm.isAlgorithm(.ecdsaSignatureDigestRFC4754) ||
+        algorithm.isAlgorithm(.ecdsaSignatureDigestRFC4754SHA256) ||
+        algorithm.isAlgorithm(.ecdsaSignatureDigestRFC4754SHA384) ||
+        algorithm.isAlgorithm(.ecdsaSignatureDigestRFC4754SHA512)
     }
 
     func tokenSession(_ session: TKTokenSession, supports operation: TKTokenOperation, keyObjectID: TKToken.ObjectID, algorithm: TKTokenKeyAlgorithm) -> Bool {
-        NSLog("TokenSession supports \(operation) keyID \(keyObjectID)")
+        logger.debug("TokenSession supports operation \(operation.rawValue, privacy: .public) key \(String(describing: keyObjectID), privacy: .public)")
         guard let keyItem = try? token.keychainContents?.key(forObjectID: keyObjectID) else {
-            NSLog("TokenSession supports key not found")
+            logger.error("TokenSession supports key not found")
             return false
         }
         return operation == .signData && keyItem.canSign && (
-            algorithm.isAlgorithm(.ecdsaSignatureRFC4754) ||
+            isRFC4754(algorithm) ||
             algorithm.isAlgorithm(.ecdsaSignatureDigestX962) ||
             algorithm.isAlgorithm(.ecdsaSignatureDigestX962SHA256) ||
             algorithm.isAlgorithm(.ecdsaSignatureDigestX962SHA384) ||
@@ -200,29 +324,60 @@ class TokenSession: TKSmartCardTokenSession, TKTokenSessionDelegate {
     }
 
     func tokenSession(_ session: TKTokenSession, sign dataToSign: Data, keyObjectID: TKToken.ObjectID, algorithm: TKTokenKeyAlgorithm) throws -> Data {
-        NSLog("TokenSession sign \(keyObjectID) \(dataToSign)")
-        guard ((try? token.keychainContents?.key(forObjectID: keyObjectID)) != nil) else {
+        logger.info("TokenSession sign key \(String(describing: keyObjectID), privacy: .public) digest length \(dataToSign.count, privacy: .public)")
+        logger.debug("TokenSession sign digest \(dataToSign.hex, privacy: .private)")
+        guard let keyItem = try? token.keychainContents?.key(forObjectID: keyObjectID) else {
             throw TKError(.tokenNotFound)
         }
-        defer { closeSession() }
-        switch try signData(keyId: keyObjectID as! UInt8, sign: dataToSign) {
-        case (0x9000, var data):
-            NSLog("TokenSession sign success: \(data as NSData)")
-            if algorithm.isAlgorithm(.ecdsaSignatureRFC4754) {
-                NSLog("TokenSession sign raw")
+        guard let keyId = keyObjectID as? UInt8 else {
+            throw TKError(.badParameter)
+        }
+        let response = try lock.withLock {
+            // PIN verified by another session must not be reused
+            guard case let .verified(_, deadline) = cardState else {
+                logger.info("TokenSession sign not authenticated")
+                throw TKError(.authenticationNeeded)
+            }
+            do {
+                let response = try signData(keyId: keyId, sign: dataToSign)
+                if response.0 == 0x9000 && deadline.timeIntervalSinceNow > 0 {
+                    scheduleRelease()
+                } else {
+                    release()
+                }
+                return response
+            } catch {
+                release()
+                throw error
+            }
+        }
+        switch response {
+        case (0x9000, let data):
+            logger.info("TokenSession sign success")
+            logger.debug("TokenSession sign raw signature \(data.hex, privacy: .private)")
+            let der: Data
+            do {
+                switch keyItem.keySizeInBits {
+                case 256: der = try P256.Signing.ECDSASignature(rawRepresentation: data).derRepresentation
+                case 384: der = try P384.Signing.ECDSASignature(rawRepresentation: data).derRepresentation
+                case 521: der = try P521.Signing.ECDSASignature(rawRepresentation: data).derRepresentation
+                default: throw TKError(.corruptedData)
+                }
+            } catch {
+                logger.error("TokenSession sign invalid signature length \(data.count, privacy: .public) for key size \(keyItem.keySizeInBits, privacy: .public)")
+                throw TKError(.corruptedData)
+            }
+            if isRFC4754(algorithm) {
+                logger.debug("TokenSession sign returning raw signature")
                 return data
             }
-            let halfLength = data.count / 2
-            let r = TLV(tag: 0x02, bigInt: data.prefix(halfLength))
-            let s = TLV(tag: 0x02, bigInt: data.suffix(halfLength))
-            data = TLV(tag: 0x30, records: [r, s]).data
-            NSLog("TokenSession sign encoded: \(data as NSData)")
-            return data
+            logger.debug("TokenSession sign DER signature \(der.hex, privacy: .private)")
+            return der
         case (0x6982, _):
-            NSLog("TokenSession sign needs auth")
+            logger.info("TokenSession sign needs authentication")
             throw TKError(.authenticationNeeded)
         case (let sw, _):
-            NSLog("TokenSession sign failed to sign sw: \(String(format: "%04X", sw))")
+            logger.error("TokenSession sign failed SW \(String(format: "%04X", sw), privacy: .public)")
             throw TKError(.corruptedData)
         }
     }
@@ -230,49 +385,60 @@ class TokenSession: TKSmartCardTokenSession, TKTokenSessionDelegate {
 
 class IdemiaTokenSession : TokenSession {
     required init(token: TKToken) {
-        NSLog("IdemiaTokenSession init")
+        logger.debug("IdemiaTokenSession init")
         super.init(token: token)
     }
 
     override func signData(keyId: UInt8, sign dataToSign: Data) throws -> (UInt16, Data) {
-        NSLog("IdemiaTokenSession signData \(String(format: "%02X", keyId))")
+        logger.info("IdemiaTokenSession signData key \(String(format: "%02X", keyId), privacy: .public)")
         _ = try smartCard.selectFile(p1:0x00, file: 0x3F00) // Make sure we select from root path file, for second sign attempt
         _ = try smartCard.selectFile(p1:0x01, file: 0xADF1)
         _ = try smartCard.send(ins: 0x22, p1: 0x41, p2: 0xA4, records: [
             TLV(tag: 0x80, bytes: [0xFF, 0x20, 0x08, 0x00]),
             TLV(tag: 0x84, bytes: [keyId])
         ])
-        return try smartCard.send(ins: 0x88, p1: 0x00, p2: 0x00, data: dataToSign, le: 0)
+        return try smartCard.send(ins: 0x88, p1: 0x00, p2: 0x00, data: dataToSign.prefix(48), le: 0)
     }
 
     override func triesLeft() throws -> UInt8 {
-        NSLog("IdemiaTokenSession triesLeft")
-        _ = try smartCard.selectFile(p1: 0x04, file: (token as! TKSmartCardToken).aid)
+        logger.info("IdemiaTokenSession triesLeft")
+        guard let aid = (token as? TKSmartCardToken)?.aid else {
+            throw TKError(.corruptedData)
+        }
+        _ = try smartCard.selectFile(p1: 0x04, file: aid)
         let data = try smartCard.send(ins: 0xCB, p1: 0x3F, p2: 0xFF,
                                       tlv: TLV(tag: 0x4D, tlv: TLV(tag: 0x70, tlv: TLV(tag: 0xBF8101, bytes: [0xA0, 0x80]))), le: 0)
         if let pinInfo = TLV(from: data), pinInfo.tag == 0x70 ,
             let capsule = TLV(from: pinInfo.value), capsule.tag == 0xBF8101,
             let info = TLV(from: capsule.value), info.tag == 0xA0 {
-            for tlv in TLV.sequenceOfRecords(from: info.value) ?? [] where tlv.tag == 0x9B {
+            for tlv in TLV.sequenceOfRecords(from: info.value) ?? [] where tlv.tag == 0x9B && !tlv.value.isEmpty {
                 return tlv.value[0]
             }
         }
-        NSLog("IdemiaTokenSession triesLeft failed to fetch")
+        logger.error("IdemiaTokenSession triesLeft failed to fetch")
         throw TKError(.authenticationFailed)
     }
 }
 
 class ThalesTokenSession : TokenSession {
     required init(token: TKToken) {
-        NSLog("ThalesTokenSession init")
+        logger.debug("ThalesTokenSession init")
         super.init(token: token)
         fillChar = 0x00
         pinId = 0x81
     }
 
     override func signData(keyId: UInt8, sign dataToSign: Data) throws -> (UInt16, Data) {
-        let algo = UInt8(dataToSign.count) + 0x20 + 0x04
-        NSLog("ThalesTokenSession signData \(String(format: "%02X", keyId)) \(String(format: "%02X", algo))")
+        let algo: UInt8
+        switch dataToSign.count {
+        case 32: algo = 0x44 // SHA-256
+        case 48: algo = 0x54 // SHA-384
+        case 64: algo = 0x64 // SHA-512
+        default:
+            logger.error("ThalesTokenSession signData unsupported digest length \(dataToSign.count, privacy: .public)")
+            throw TKError(.badParameter)
+        }
+        logger.info("ThalesTokenSession signData key \(String(format: "%02X", keyId), privacy: .public) algorithm \(String(format: "%02X", algo), privacy: .public)")
         _ = try smartCard.send(ins: 0x22, p1: 0x41, p2: 0xB6, records: [
             TLV(tag: 0x80, bytes: [algo]),
             TLV(tag: 0x84, bytes: [keyId])
@@ -285,16 +451,16 @@ class ThalesTokenSession : TokenSession {
     }
 
     override func triesLeft() throws -> UInt8 {
-        NSLog("ThalesTokenSession triesLeft")
+        logger.info("ThalesTokenSession triesLeft")
         let data = try smartCard.send(ins: 0xCB, p1: 0x00, p2: 0xFF,
                                       tlv: TLV(tag: 0xA0, tlv: TLV(tag: 0x83, bytes: [0x81])), le: 0)
         if let pinInfo = TLV(from: data), pinInfo.tag == 0xA0 {
-            NSLog("ThalesTokenSession triesLeft \(pinInfo.value as NSData)")
-            for tlv in TLV.sequenceOfRecords(from: pinInfo.value) ?? [] where tlv.tag == 0xDF21 {
+            logger.debug("ThalesTokenSession triesLeft PIN info \(pinInfo.value.hex, privacy: .private)")
+            for tlv in TLV.sequenceOfRecords(from: pinInfo.value) ?? [] where tlv.tag == 0xDF21 && !tlv.value.isEmpty {
                 return tlv.value[0]
             }
         }
-        NSLog("ThalesTokenSession triesLeft failed to fetch")
+        logger.error("ThalesTokenSession triesLeft failed to fetch")
         throw TKError(.authenticationFailed)
     }
 }

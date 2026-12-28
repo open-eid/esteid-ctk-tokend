@@ -35,23 +35,38 @@
 
  6. Debug
 
-        Open Console.app and filter EstEID logs
+        Open Console.app and filter subsystem ee.ria.EstEIDToken, or
+        log stream --predicate 'subsystem == "ee.ria.EstEIDToken"' --level debug
+        Digests, signatures and card responses are shown as <private>. To reveal them, sign
+        EstEIDToken-debug-logging.mobileconfig (an unsigned profile is shown as unverified):
+        security find-identity -v -p codesigning
+        security cms -S -N "Apple Development: Your Name (ID)" \
+          -i EstEIDToken-debug-logging.mobileconfig \
+          -o /tmp/EstEIDToken-debug-logging-signed.mobileconfig
+        Open the signed file, install it in System Settings -> General -> Device Management
+        and reproduce the problem. The profile also stores debug messages:
+        log show --predicate 'subsystem == "ee.ria.EstEIDToken"' --info --debug --last 1h
+        Remove the profile when done.
         Load extension
         pluginkit -a EstEIDTokenApp.app/Contents/PlugIns/EstEIDToken.appex
         Unload extension
         pluginkit -r EstEIDTokenApp.app/Contents/PlugIns/EstEIDToken.appex
+        List registered copies of the extension
+        pluginkit -m -A -v -i ee.ria.EstEIDTokenApp.EstEIDToken
         List cards
-        security list-smartcard
+        security list-smartcards
         List card parameters
         security export-smartcard
-        Kill daemon
+        Kill daemon (leaves ctkd with a stale connection, re-insert the card afterwards)
         ps aux |grep EstEIDToken.appex
         kill -9 PID
 
 ## References
-* Apple example code https://developer.apple.com/library/content/samplecode/PIVToken/Introduction/Intro.html
-* Belgium implementation https://github.com/Fedict/eid-mw/tree/master/cardcomm/ctkToken
-* OpenSC implementation https://github.com/frankmorgner/OpenSCToken
+* [ID-card technical documentation](https://www.id.ee/artikkel/id-kaardi-dokumentatsioon/)
+* [Apple CryptoTokenKit smart card extension guide](https://developer.apple.com/documentation/cryptotokenkit/authenticating-users-with-a-cryptographic-token)
+* [Apple example code](https://developer.apple.com/library/archive/samplecode/PIVToken/Introduction/Intro.html)
+* [Belgium implementation](https://github.com/Fedict/eid-mw/tree/master/cardcomm/ctkToken)
+* [OpenSC implementation](https://github.com/frankmorgner/OpenSCToken)
 
 ## Support
 Official builds are provided through official distribution point [id.ee](https://www.id.ee/en/article/install-id-software/). If you want support, you need to be using official builds. Contact our support via www.id.ee for assistance.
