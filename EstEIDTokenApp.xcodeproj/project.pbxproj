@@ -12,6 +12,7 @@
 			buildConfigurationList = 4E5814FA20225F53008493DC /* Build configuration list for PBXAggregateTarget "package" */;
 			buildPhases = (
 				4E5814FF20225FA6008493DC /* Build package */,
+				4E5815012F01A6C4008493DC /* Generate SBOM */,
 			);
 			dependencies = (
 				4E5814FE20225F7F008493DC /* PBXTargetDependency */,
@@ -210,7 +211,13 @@
 /* Begin PBXShellScriptBuildPhase section */
 		4E5814FF20225FA6008493DC /* Build package */ = {
 			isa = PBXShellScriptBuildPhase;
+			inputPaths = (
+				"$(DSTROOT)",
+			);
 			name = "Build package";
+			outputPaths = (
+				"$(SRCROOT)/esteid-ctk-tokend_$(MARKETING_VERSION).$(CURRENT_PROJECT_VERSION).pkg",
+			);
 			runOnlyForDeploymentPostprocessing = 1;
 			shellPath = /bin/sh;
 			shellScript = (
@@ -218,7 +225,44 @@
 				"if [ \"${CODE_SIGNING_REQUIRED}\" != \"NO\" ]; then",
 				"  SIGN=(--sign \"${DEVELOPMENT_TEAM}\")",
 				"fi",
-				"pkgbuild --root \"${DSTROOT}\" --install-location / --identifier ee.ria.esteid-ctk-tokend --version \"${MARKETING_VERSION}.${CURRENT_PROJECT_VERSION}\" \"${SIGN[@]}\" \"esteid-ctk-tokend_${MARKETING_VERSION}.${CURRENT_PROJECT_VERSION}.pkg\"",
+				"pkgbuild --root \"${DSTROOT}\" --install-location / --identifier ee.ria.esteid-ctk-tokend --version \"${MARKETING_VERSION}.${CURRENT_PROJECT_VERSION}\" \"${SIGN[@]}\" \"${SRCROOT}/esteid-ctk-tokend_${MARKETING_VERSION}.${CURRENT_PROJECT_VERSION}.pkg\"",
+				"",
+			);
+			showEnvVarsInLog = 0;
+		};
+		4E5815012F01A6C4008493DC /* Generate SBOM */ = {
+			isa = PBXShellScriptBuildPhase;
+			inputPaths = (
+				"$(SRCROOT)/esteid-ctk-tokend_$(MARKETING_VERSION).$(CURRENT_PROJECT_VERSION).pkg",
+			);
+			name = "Generate SBOM";
+			outputPaths = (
+				"$(SRCROOT)/esteid-ctk-tokend_$(MARKETING_VERSION).$(CURRENT_PROJECT_VERSION).spdx.json",
+			);
+			runOnlyForDeploymentPostprocessing = 1;
+			shellPath = /usr/bin/python3;
+			shellScript = (
+				"import hashlib, json, uuid, datetime, os",
+				"v = os.environ['MARKETING_VERSION']",
+				"b = os.environ['CURRENT_PROJECT_VERSION']",
+				"t = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')",
+				"u = str(uuid.uuid4())",
+				"pkg = os.environ['SCRIPT_INPUT_FILE_0']",
+				"sha256 = hashlib.sha256(open(pkg, 'rb').read()).hexdigest()",
+				"file = {'packageFileName': os.path.basename(pkg), 'checksums': [{'algorithm': 'SHA256', 'checksumValue': sha256}]}",
+				"meta = {'versionInfo': v, 'supplier': 'Organization: ria.ee', 'downloadLocation': 'https://github.com/open-eid/esteid-ctk-tokend/releases', 'filesAnalyzed': False, 'licenseConcluded': 'LGPL-2.1-or-later', 'licenseDeclared': 'LGPL-2.1-or-later', 'copyrightText': os.environ['INFOPLIST_KEY_NSHumanReadableCopyright']}",
+				"pkgs = [",
+				"  dict(name='esteid-ctk-tokend', SPDXID='SPDXRef-Package-esteid-ctk-tokend', primaryPackagePurpose='INSTALL',      **file, **meta),",
+				"  dict(name='EstEIDTokenApp',    SPDXID='SPDXRef-Package-EstEIDTokenApp',    primaryPackagePurpose='APPLICATION',   **meta),",
+				"  dict(name='EstEIDToken',       SPDXID='SPDXRef-Package-EstEIDToken',       primaryPackagePurpose='LIBRARY',       **meta),",
+				"]",
+				"rels = [",
+				"  {'spdxElementId': 'SPDXRef-DOCUMENT',                 'relatedSpdxElement': 'SPDXRef-Package-esteid-ctk-tokend', 'relationshipType': 'DESCRIBES'},",
+				"  {'spdxElementId': 'SPDXRef-Package-esteid-ctk-tokend','relatedSpdxElement': 'SPDXRef-Package-EstEIDTokenApp',    'relationshipType': 'CONTAINS'},",
+				"  {'spdxElementId': 'SPDXRef-Package-EstEIDTokenApp',   'relatedSpdxElement': 'SPDXRef-Package-EstEIDToken',       'relationshipType': 'CONTAINS'},",
+				"]",
+				"d = {'spdxVersion': 'SPDX-2.3', 'dataLicense': 'CC0-1.0', 'SPDXID': 'SPDXRef-DOCUMENT', 'name': 'esteid-ctk-tokend', 'documentNamespace': 'https://github.com/open-eid/esteid-ctk-tokend/sbom-' + u, 'creationInfo': {'licenseListVersion': '3.28', 'creators': ['Organization: ria.ee', 'Tool: pkgbuild'], 'created': t}, 'packages': pkgs, 'relationships': rels}",
+				"open(os.path.join(os.environ['SRCROOT'], f'esteid-ctk-tokend_{v}.{b}.spdx.json'), 'w').write(json.dumps(d, indent=4))",
 				"",
 			);
 			showEnvVarsInLog = 0;
@@ -307,6 +351,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright (C) 2017 - 2026 Estonian Information System Authority";
 				LOCALIZATION_PREFERS_STRING_CATALOGS = NO;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.7.0;
@@ -372,6 +417,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright (C) 2017 - 2026 Estonian Information System Authority";
 				LOCALIZATION_PREFERS_STRING_CATALOGS = NO;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.7.0;
